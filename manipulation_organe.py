@@ -295,9 +295,16 @@ class ImprovedARApp:
         
         print("🎥 Caméra...", end=" ", flush=True)
         self.cap = cv2.VideoCapture(0)
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+
+        # Résolution HD 720p pour meilleure qualité
+        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+        # Paramètres de qualité améliorés
         self.cap.set(cv2.CAP_PROP_FPS, 30)
+        self.cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)  # Autofocus activé
+        self.cap.set(cv2.CAP_PROP_BRIGHTNESS, 0.5)  # Luminosité
+        self.cap.set(cv2.CAP_PROP_CONTRAST, 0.5)  # Contraste
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         
         if not self.cap.isOpened():

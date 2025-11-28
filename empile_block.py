@@ -32,32 +32,54 @@ def calculate_distance(point1, point2):
     """Calculer la distance euclidienne entre deux points"""
     return np.sqrt((point1[0] - point2[0])**2 + (point1[1] - point2[1])**2)
 
-def is_pinching(hand_landmarks, frame_width, frame_height):
+def count_fingers(hand_landmarks, frame_width, frame_height):
     """
-    Détecter si l'utilisateur fait un pincement (pouce + index)
-    Retourne (is_pinching, pinch_x, pinch_y)
+    Compter le nombre de doigts levés
+    Retourne le nombre de doigts levés (0-5)
     """
-    # Landmark 4 = bout du pouce, Landmark 8 = bout de l'index
+    fingers_up = 0
+
+    # Landmarks des bouts de doigts et des articulations
+    # Pouce : 4 (tip), 3 (ip), 2 (mcp)
+    # Index : 8 (tip), 6 (mcp)
+    # Majeur : 12 (tip), 10 (mcp)
+    # Annulaire : 16 (tip), 14 (mcp)
+    # Auriculaire : 20 (tip), 18 (mcp)
+
+    # Pouce (vérification horizontale car le pouce bouge différemment)
     thumb_tip = hand_landmarks.landmark[4]
-    index_tip = hand_landmarks.landmark[8]
-    
-    # Convertir en coordonnées pixel
-    thumb_x = int(thumb_tip.x * frame_width)
-    thumb_y = int(thumb_tip.y * frame_height)
-    index_x = int(index_tip.x * frame_width)
-    index_y = int(index_tip.y * frame_height)
-    
-    # Calculer la distance
-    distance = calculate_distance((thumb_x, thumb_y), (index_x, index_y))
-    
-    # Point de pincement = milieu entre pouce et index
-    pinch_x = (thumb_x + index_x) // 2
-    pinch_y = (thumb_y + index_y) // 2
-    
-    # Seuil de pincement (ajustable)
-    pinch_threshold = 40
-    
-    return distance < pinch_threshold, pinch_x, pinch_y
+    thumb_ip = hand_landmarks.landmark[3]
+    if thumb_tip.x < thumb_ip.x - 0.05:  # Main droite
+        fingers_up += 1
+    elif thumb_tip.x > thumb_ip.x + 0.05:  # Main gauche
+        fingers_up += 1
+
+    # Autres doigts (vérification verticale)
+    finger_tips = [8, 12, 16, 20]  # Index, Majeur, Annulaire, Auriculaire
+    finger_mcps = [6, 10, 14, 18]
+
+    for tip, mcp in zip(finger_tips, finger_mcps):
+        if hand_landmarks.landmark[tip].y < hand_landmarks.landmark[mcp].y:
+            fingers_up += 1
+
+    return fingers_up
+
+def is_hand_open(hand_landmarks, frame_width, frame_height):
+    """
+    Détecter si la main est ouverte (4-5 doigts levés) ou fermée (0-2 doigts levés)
+    Retourne (is_open, center_x, center_y, fingers_count)
+    """
+    fingers_count = count_fingers(hand_landmarks, frame_width, frame_height)
+
+    # Centre de la paume (landmark 9 = milieu de la main)
+    palm_center = hand_landmarks.landmark[9]
+    center_x = int(palm_center.x * frame_width)
+    center_y = int(palm_center.y * frame_height)
+
+    # Main ouverte = 4 ou 5 doigts levés
+    is_open = fingers_count >= 4
+
+    return is_open, center_x, center_y, fingers_count
 
 def overlay_transparent(background, overlay, x, y):
     """Superposer une image avec transparence"""
@@ -164,9 +186,15 @@ def main():
         print("❌ Erreur : Impossible d'ouvrir la caméra")
         return
 
-    # Définir une résolution optimale
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 960)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 540)
+    # Définir une résolution optimale HD 720p pour meilleure qualité
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+    # Améliorer la qualité de la caméra
+    cap.set(cv2.CAP_PROP_FPS, 30)  # 30 FPS pour fluidité
+    cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)  # Activer l'autofocus
+    cap.set(cv2.CAP_PROP_BRIGHTNESS, 0.5)  # Luminosité
+    cap.set(cv2.CAP_PROP_CONTRAST, 0.5)  # Contraste
 
     # Obtenir les dimensions réelles de la caméra
     frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -189,15 +217,18 @@ def main():
         bricks.append(Brick(x, y, brick_img.copy()))
     
     print(f"🧱 {n_bricks} briques créées à des positions aléatoires !")
-    print("✋ Pincez (pouce + index) pour attraper et déplacer les briques")
+    print("✋ CONTRÔLES SIMPLES :")
+    print("   🖐️  Main ouverte (4-5 doigts) = Attraper/Tenir la brique")
+    print("   ✊  Poing fermé (0-2 doigts) = Relâcher la brique")
     print("🎮 Appuyez sur 'q' pour quitter")
     
-    # Initialiser MediaPipe Hands
+    # Initialiser MediaPipe Hands avec paramètres améliorés
     hands = mp_hands.Hands(
         static_image_mode=False,
         max_num_hands=1,
-        min_detection_confidence=0.7,
-        min_tracking_confidence=0.5
+        model_complexity=1,  # Modèle plus précis (0=lite, 1=full)
+        min_detection_confidence=0.8,  # Augmenté de 0.7 à 0.8 pour meilleure précision
+        min_tracking_confidence=0.7  # Augmenté de 0.5 à 0.7 pour suivi plus stable
     )
     
     grabbed_brick = None
@@ -220,59 +251,64 @@ def main():
         # Détecter les mains
         results = hands.process(rgb_frame)
         
-        is_pinch = False
-        pinch_x, pinch_y = 0, 0
-        
+        hand_open = False
+        hand_x, hand_y = 0, 0
+        fingers_count = 0
+
         if results.multi_hand_landmarks:
             for hand_landmarks in results.multi_hand_landmarks:
                 # Dessiner les landmarks de la main
                 mp_drawing.draw_landmarks(
-                    frame, 
-                    hand_landmarks, 
+                    frame,
+                    hand_landmarks,
                     mp_hands.HAND_CONNECTIONS,
                     mp_drawing.DrawingSpec(color=(0, 255, 0), thickness=2, circle_radius=2),
                     mp_drawing.DrawingSpec(color=(0, 255, 255), thickness=2)
                 )
-                
-                # Détecter le pincement
-                is_pinch, pinch_x, pinch_y = is_pinching(hand_landmarks, frame_width, frame_height)
-                
-                # Visualiser le point de pincement avec effet moderne
-                if is_pinch:
-                    # Point de pincement avec effet de glow
-                    cv2.circle(frame, (pinch_x, pinch_y), 18, (0, 255, 100), -1)
-                    cv2.circle(frame, (pinch_x, pinch_y), 25, (0, 255, 100), 3)
-                    cv2.circle(frame, (pinch_x, pinch_y), 12, (255, 255, 255), -1)
-                    # Croix au centre
-                    cv2.line(frame, (pinch_x - 5, pinch_y), (pinch_x + 5, pinch_y), (0, 0, 0), 2)
-                    cv2.line(frame, (pinch_x, pinch_y - 5), (pinch_x, pinch_y + 5), (0, 0, 0), 2)
+
+                # Détecter si la main est ouverte
+                hand_open, hand_x, hand_y, fingers_count = is_hand_open(hand_landmarks, frame_width, frame_height)
+
+                # Visualiser le centre de la main avec effet moderne
+                if hand_open:
+                    # Main ouverte - indicateur vert (prêt à attraper)
+                    cv2.circle(frame, (hand_x, hand_y), 25, (0, 255, 100), -1)
+                    cv2.circle(frame, (hand_x, hand_y), 35, (0, 255, 100), 3)
+                    cv2.circle(frame, (hand_x, hand_y), 15, (255, 255, 255), -1)
+                    # Symbole main ouverte
+                    cv2.putText(frame, str(fingers_count), (hand_x - 10, hand_y + 10),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
                 else:
-                    # Indicateur de visée désactivé
-                    cv2.circle(frame, (pinch_x, pinch_y), 12, (100, 150, 255), 2)
-                    cv2.circle(frame, (pinch_x, pinch_y), 8, (150, 200, 255), 1)
+                    # Main fermée - indicateur rouge/orange
+                    cv2.circle(frame, (hand_x, hand_y), 20, (0, 100, 255), -1)
+                    cv2.circle(frame, (hand_x, hand_y), 28, (0, 100, 255), 3)
+                    cv2.circle(frame, (hand_x, hand_y), 12, (255, 255, 255), -1)
+                    # Symbole poing
+                    cv2.putText(frame, str(fingers_count), (hand_x - 10, hand_y + 10),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
         
         # Gestion de l'interaction avec les briques
-        if is_pinch:
+        if hand_open:
             if grabbed_brick is None:
-                # Chercher une brique à attraper
+                # Chercher une brique à attraper avec la main ouverte
                 for brick in bricks:
-                    if brick.contains_point(pinch_x, pinch_y):
+                    if brick.contains_point(hand_x, hand_y):
                         grabbed_brick = brick
                         grabbed_brick.set_grabbed(True)
                         # Calculer l'offset pour un déplacement fluide
-                        offset_x = pinch_x - brick.x
-                        offset_y = pinch_y - brick.y
-                        print(f"🟢 Brique attrapée à ({brick.x}, {brick.y})")
+                        offset_x = hand_x - brick.x
+                        offset_y = hand_y - brick.y
+                        print(f"🟢 Brique attrapée à ({brick.x}, {brick.y}) - Main ouverte détectée!")
                         break
             else:
-                # Déplacer la brique attrapée
-                grabbed_brick.x = pinch_x - offset_x
-                grabbed_brick.y = pinch_y - offset_y
+                # Déplacer la brique attrapée (suit la main ouverte)
+                grabbed_brick.x = hand_x - offset_x
+                grabbed_brick.y = hand_y - offset_y
         else:
-            # Relâcher la brique
+            # Relâcher la brique quand la main se ferme (poing)
             if grabbed_brick is not None:
                 grabbed_brick.set_grabbed(False)
-                print(f"🔴 Brique relâchée à ({grabbed_brick.x}, {grabbed_brick.y})")
+                print(f"🔴 Brique relâchée à ({grabbed_brick.x}, {grabbed_brick.y}) - Poing détecté!")
                 grabbed_brick = None
         
         # Afficher toutes les briques
@@ -303,7 +339,7 @@ def main():
 
         # Panneau d'informations en haut à gauche avec fond semi-transparent
         panel_x, panel_y = 15, 70
-        panel_w, panel_h = 220, 90
+        panel_w, panel_h = 260, 115
         overlay_panel = frame.copy()
         cv2.rectangle(overlay_panel, (panel_x, panel_y),
                      (panel_x + panel_w, panel_y + panel_h), (30, 30, 30), -1)
@@ -312,19 +348,21 @@ def main():
                      (panel_x + panel_w, panel_y + panel_h), (0, 255, 255), 2)
 
         # Titre du panneau
-        cv2.putText(frame, "LEGENDE", (panel_x + 10, panel_y + 25),
+        cv2.putText(frame, "CONTROLES", (panel_x + 10, panel_y + 25),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
 
-        # Légende avec icônes colorées
-        cv2.circle(frame, (panel_x + 20, panel_y + 48), 8, (0, 0, 255), -1)
-        cv2.circle(frame, (panel_x + 20, panel_y + 48), 9, (255, 255, 255), 1)
-        cv2.putText(frame, "Libre", (panel_x + 38, panel_y + 53),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+        # Instructions avec icônes
+        # Main ouverte
+        cv2.putText(frame, "Main ouverte", (panel_x + 10, panel_y + 50),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 100), 1)
+        cv2.putText(frame, "= Attraper/Tenir", (panel_x + 15, panel_y + 68),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
 
-        cv2.circle(frame, (panel_x + 20, panel_y + 73), 8, (0, 255, 0), -1)
-        cv2.circle(frame, (panel_x + 20, panel_y + 73), 9, (255, 255, 255), 1)
-        cv2.putText(frame, "Attrapee", (panel_x + 38, panel_y + 78),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+        # Poing fermé
+        cv2.putText(frame, "Poing ferme", (panel_x + 10, panel_y + 90),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 100, 255), 1)
+        cv2.putText(frame, "= Relacher", (panel_x + 15, panel_y + 108),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 255), 1)
 
         # Barre inférieure avec fond semi-transparent
         overlay_bottom = frame.copy()
@@ -339,16 +377,20 @@ def main():
         cv2.putText(frame, counter_text, (23, frame_height - 52),
                    cv2.FONT_HERSHEY_DUPLEX, 0.8, (0, 0, 0), 3)
 
-        # État du pincement avec indicateur visuel
+        # État de la main avec indicateur visuel
         if grabbed_brick:
-            status = "BRIQUE ATTRAPEE!"
+            status = "BRIQUE ATTRAPEE! (Fermez le poing)"
             status_color = (0, 255, 100)
             # Indicateur lumineux qui pulse
             pulse_size = 8 + int(3 * abs(np.sin(cv2.getTickCount() / 300000000)))
             cv2.circle(frame, (25, frame_height - 17), pulse_size, status_color, -1)
         else:
-            status = "Pincez pour attraper"
-            status_color = (150, 200, 255)
+            if hand_open:
+                status = "Main ouverte - Placez sur une brique"
+                status_color = (0, 255, 200)
+            else:
+                status = "Main fermee - Ouvrez pour attraper"
+                status_color = (150, 200, 255)
             cv2.circle(frame, (25, frame_height - 17), 6, (100, 100, 100), -1)
 
         cv2.circle(frame, (25, frame_height - 17), 8, status_color, 2)

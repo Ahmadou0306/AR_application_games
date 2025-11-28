@@ -175,59 +175,63 @@ class Target:
         distance = np.sqrt((laser.x - self.x)**2 + (laser.y - self.y)**2)
         return distance < self.radius
 
+def count_fingers(hand_landmarks, frame_width, frame_height):
+    """
+    Compter le nombre de doigts levés
+    Retourne le nombre de doigts levés (0-5)
+    """
+    fingers_up = 0
+
+    # Landmarks des bouts de doigts et des articulations
+    # Pouce : 4 (tip), 3 (ip), 2 (mcp)
+    # Index : 8 (tip), 6 (mcp)
+    # Majeur : 12 (tip), 10 (mcp)
+    # Annulaire : 16 (tip), 14 (mcp)
+    # Auriculaire : 20 (tip), 18 (mcp)
+
+    # Pouce (vérification horizontale car le pouce bouge différemment)
+    thumb_tip = hand_landmarks.landmark[4]
+    thumb_ip = hand_landmarks.landmark[3]
+    if thumb_tip.x < thumb_ip.x - 0.05:  # Main droite
+        fingers_up += 1
+    elif thumb_tip.x > thumb_ip.x + 0.05:  # Main gauche
+        fingers_up += 1
+
+    # Autres doigts (vérification verticale)
+    finger_tips = [8, 12, 16, 20]  # Index, Majeur, Annulaire, Auriculaire
+    finger_mcps = [6, 10, 14, 18]
+
+    for tip, mcp in zip(finger_tips, finger_mcps):
+        if hand_landmarks.landmark[tip].y < hand_landmarks.landmark[mcp].y:
+            fingers_up += 1
+
+    return fingers_up
+
 def calculate_angle(point1, point2):
     """Calculer l'angle entre deux points"""
     return np.arctan2(point2[1] - point1[1], point2[0] - point1[0])
 
-def is_finger_gun(hand_landmarks, frame_width, frame_height):
+def get_hand_center_and_direction(hand_landmarks, frame_width, frame_height):
     """
-    Détecter si la main fait le geste de pistolet
-    Index pointé, autres doigts repliés
-    Retourne (is_gun, index_tip_x, index_tip_y, angle)
+    Obtenir le centre de la main et la direction de visée
+    Retourne (center_x, center_y, angle)
     """
-    # Landmarks importants
-    index_tip = hand_landmarks.landmark[8]      # Bout de l'index
-    index_mcp = hand_landmarks.landmark[5]      # Base de l'index
-    middle_tip = hand_landmarks.landmark[12]    # Bout du majeur
-    ring_tip = hand_landmarks.landmark[16]      # Bout de l'annulaire
-    pinky_tip = hand_landmarks.landmark[20]     # Bout de l'auriculaire
-    wrist = hand_landmarks.landmark[0]          # Poignet
-    
-    # Convertir en coordonnées pixel
-    index_tip_pos = (int(index_tip.x * frame_width), int(index_tip.y * frame_height))
-    index_mcp_pos = (int(index_mcp.x * frame_width), int(index_mcp.y * frame_height))
-    middle_tip_pos = (int(middle_tip.x * frame_width), int(middle_tip.y * frame_height))
-    wrist_pos = (int(wrist.x * frame_width), int(wrist.y * frame_height))
-    
-    # Calculer les distances
-    index_length = np.sqrt((index_tip_pos[0] - index_mcp_pos[0])**2 + 
-                           (index_tip_pos[1] - index_mcp_pos[1])**2)
-    middle_length = np.sqrt((middle_tip_pos[0] - wrist_pos[0])**2 + 
-                            (middle_tip_pos[1] - wrist_pos[1])**2)
-    
-    # L'index doit être étendu et les autres doigts repliés
-    is_gun = index_length > 80 and middle_length < 120
-    
-    # Calculer l'angle de tir
-    angle = calculate_angle(index_mcp_pos, index_tip_pos)
-    
-    return is_gun, index_tip_pos[0], index_tip_pos[1], angle
+    # Centre de la paume (landmark 9 = milieu de la main)
+    palm_center = hand_landmarks.landmark[9]
+    center_x = int(palm_center.x * frame_width)
+    center_y = int(palm_center.y * frame_height)
 
-def is_thumb_up(hand_landmarks, frame_width, frame_height):
-    """
-    Détecter si le pouce est levé (pour recharger)
-    """
-    thumb_tip = hand_landmarks.landmark[4]
-    thumb_mcp = hand_landmarks.landmark[2]
-    index_mcp = hand_landmarks.landmark[5]
-    
-    # Convertir en coordonnées
-    thumb_tip_y = thumb_tip.y * frame_height
-    thumb_mcp_y = thumb_mcp.y * frame_height
-    index_mcp_y = index_mcp.y * frame_height
-    
-    # Le pouce doit être au-dessus de sa base et de l'index
-    return thumb_tip_y < thumb_mcp_y - 30 and thumb_tip_y < index_mcp_y
+    # Direction basée sur l'orientation de la main (index vers majeur)
+    index_tip = hand_landmarks.landmark[8]
+    middle_tip = hand_landmarks.landmark[12]
+
+    tip_center_x = int((index_tip.x + middle_tip.x) / 2 * frame_width)
+    tip_center_y = int((index_tip.y + middle_tip.y) / 2 * frame_height)
+
+    # Calculer l'angle de tir
+    angle = calculate_angle((center_x, center_y), (tip_center_x, tip_center_y))
+
+    return center_x, center_y, angle
 
 def draw_crosshair(frame, x, y, size=20, color=(0, 255, 0)):
     """Dessiner un viseur (crosshair) moderne"""
@@ -271,9 +275,15 @@ def main():
         print("❌ Erreur : Impossible d'ouvrir la caméra")
         return
 
-    # Définir une résolution optimale
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 960)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 540)
+    # Définir une résolution optimale HD 720p pour meilleure qualité
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+
+    # Améliorer la qualité de la caméra
+    cap.set(cv2.CAP_PROP_FPS, 30)  # 30 FPS pour fluidité
+    cap.set(cv2.CAP_PROP_AUTOFOCUS, 1)  # Activer l'autofocus
+    cap.set(cv2.CAP_PROP_BRIGHTNESS, 0.5)  # Luminosité
+    cap.set(cv2.CAP_PROP_CONTRAST, 0.5)  # Contraste
 
     # Obtenir les dimensions réelles de la caméra
     frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -282,18 +292,19 @@ def main():
     print("✅ Caméra activée !")
     print("📹 Dimensions :", frame_width, "x", frame_height)
     print("🔫 === JEU DE TIR LASER ===")
-    print("👉 Pointez l'index pour viser")
-    print("🔥 Faites le geste de pistolet pour tirer")
-    print("👍 Levez le pouce pour recharger")
+    print("✌️  CONTRÔLES SIMPLES :")
+    print("   ✌️  2 doigts levés (maintenus 2s) = Viser puis TIR automatique")
+    print("   ✊  Poing fermé = Recharger")
     print("🎯 Détruisez toutes les cibles !")
     print("🎮 Appuyez sur 'q' pour quitter")
     
-    # Initialiser MediaPipe Hands
+    # Initialiser MediaPipe Hands avec paramètres améliorés
     hands = mp_hands.Hands(
         static_image_mode=False,
         max_num_hands=1,
-        min_detection_confidence=0.7,
-        min_tracking_confidence=0.5
+        model_complexity=1,  # Modèle plus précis (0=lite, 1=full)
+        min_detection_confidence=0.8,  # Augmenté de 0.7 à 0.8 pour meilleure précision
+        min_tracking_confidence=0.7  # Augmenté de 0.5 à 0.7 pour suivi plus stable
     )
     
     # Variables du jeu
@@ -303,18 +314,19 @@ def main():
     score = 0
     ammo = 10
     max_ammo = 10
-    last_shot_time = 0
-    shot_cooldown = 0.3  # Secondes entre chaque tir
-    
+
     # Créer les cibles initiales
     for _ in range(max_targets):
         targets.append(Target(frame_width, frame_height))
-    
-    # État du jeu
-    was_gun_gesture = False
+
+    # État du jeu - Nouveau système
+    aiming_start_time = None  # Quand la visée a commencé
+    aim_duration = 2.0  # 2 secondes de visée avant tir
     is_reloading = False
     reload_start_time = 0
-    reload_duration = 2.0
+    reload_duration = 1.5  # Durée du rechargement
+    last_shot_time = 0
+    shot_cooldown = 0.5  # Cooldown après un tir
     
     while True:
         ret, frame = cap.read()
@@ -333,59 +345,78 @@ def main():
         # Détecter les mains
         results = hands.process(rgb_frame)
         
-        gun_detected = False
-        gun_x, gun_y, gun_angle = 0, 0, 0
-        thumb_up = False
-        
+        fingers_count = 0
+        hand_x, hand_y, hand_angle = 0, 0, 0
+        hand_detected = False
+
         if results.multi_hand_landmarks:
             for hand_landmarks in results.multi_hand_landmarks:
                 # Dessiner les landmarks (version discrète)
                 mp_drawing.draw_landmarks(
-                    frame, 
-                    hand_landmarks, 
+                    frame,
+                    hand_landmarks,
                     mp_hands.HAND_CONNECTIONS,
                     mp_drawing.DrawingSpec(color=(100, 100, 100), thickness=1, circle_radius=1),
                     mp_drawing.DrawingSpec(color=(150, 150, 150), thickness=1)
                 )
-                
-                # Détecter le geste de pistolet
-                gun_detected, gun_x, gun_y, gun_angle = is_finger_gun(
+
+                # Compter les doigts levés
+                fingers_count = count_fingers(hand_landmarks, frame_width, frame_height)
+
+                # Obtenir la position et direction de la main
+                hand_x, hand_y, hand_angle = get_hand_center_and_direction(
                     hand_landmarks, frame_width, frame_height
                 )
-                
-                # Détecter le pouce levé pour recharger
-                thumb_up = is_thumb_up(hand_landmarks, frame_width, frame_height)
+                hand_detected = True
         
-        # Gestion du rechargement
-        if thumb_up and not is_reloading and ammo < max_ammo:
+        # === NOUVEAU SYSTÈME DE TIR ET RECHARGEMENT ===
+
+        # Gestion du rechargement (poing fermé = 0-1 doigt)
+        if hand_detected and fingers_count <= 1 and not is_reloading and ammo < max_ammo:
             is_reloading = True
             reload_start_time = current_time
+            aiming_start_time = None  # Annuler la visée en cours
             print("🔄 Rechargement en cours...")
-        
+
         if is_reloading:
             reload_progress = (current_time - reload_start_time) / reload_duration
             if reload_progress >= 1.0:
                 ammo = max_ammo
                 is_reloading = False
                 print("✅ Rechargement terminé !")
-        
-        # Tirer un laser
-        if gun_detected and not was_gun_gesture and not is_reloading:
-            if ammo > 0 and current_time - last_shot_time > shot_cooldown:
-                lasers.append(Laser(gun_x, gun_y, gun_angle))
+
+        # Gestion de la visée et du tir (2 doigts levés)
+        is_aiming = hand_detected and fingers_count == 2 and not is_reloading
+
+        if is_aiming:
+            # Commencer ou continuer la visée
+            if aiming_start_time is None:
+                aiming_start_time = current_time
+                print("🎯 Visée commencée...")
+
+            # Calculer le temps de visée
+            aim_progress = current_time - aiming_start_time
+
+            # Afficher le viseur avec compte à rebours
+            draw_crosshair(frame, hand_x, hand_y, size=25, color=(0, 255, 255))
+
+            # Ligne de visée
+            end_x = int(hand_x + 150 * np.cos(hand_angle))
+            end_y = int(hand_y + 150 * np.sin(hand_angle))
+            cv2.line(frame, (hand_x, hand_y), (end_x, end_y), (0, 255, 255), 2)
+
+            # Tirer automatiquement après 2 secondes
+            if aim_progress >= aim_duration and ammo > 0 and current_time - last_shot_time > shot_cooldown:
+                lasers.append(Laser(hand_x, hand_y, hand_angle))
                 ammo -= 1
                 last_shot_time = current_time
-                print(f"💥 PEW! Munitions restantes: {ammo}")
-        
-        was_gun_gesture = gun_detected
-        
-        # Afficher le viseur si pistolet détecté
-        if gun_detected:
-            draw_crosshair(frame, gun_x, gun_y, size=25, color=(0, 255, 0))
-            # Ligne de visée
-            end_x = int(gun_x + 100 * np.cos(gun_angle))
-            end_y = int(gun_y + 100 * np.sin(gun_angle))
-            cv2.line(frame, (gun_x, gun_y), (end_x, end_y), (0, 255, 0), 1)
+                aiming_start_time = None  # Réinitialiser la visée
+                print(f"💥 TIR! Munitions restantes: {ammo}")
+        else:
+            # Réinitialiser la visée si le geste n'est plus maintenu
+            if aiming_start_time is not None:
+                print("❌ Visée annulée")
+            aiming_start_time = None
         
         # Mettre à jour et dessiner les lasers
         lasers_to_remove = []
@@ -510,6 +541,57 @@ def main():
                          (bar_x + ammo_bar_width, bar_y + bar_height),
                          ammo_color, -1)
 
+        # Indicateur de visée centré (compte à rebours)
+        if is_aiming and aiming_start_time is not None:
+            aim_progress = current_time - aiming_start_time
+            aim_percent = min(aim_progress / aim_duration, 1.0)
+
+            aim_panel_w = 400
+            aim_panel_x = (frame_width - aim_panel_w) // 2
+            aim_panel_y = frame_height // 2 - 80
+
+            overlay_aim = frame.copy()
+            cv2.rectangle(overlay_aim, (aim_panel_x, aim_panel_y),
+                         (aim_panel_x + aim_panel_w, aim_panel_y + 120),
+                         (20, 20, 20), -1)
+            frame = cv2.addWeighted(frame, 0.5, overlay_aim, 0.5, 0)
+            cv2.rectangle(frame, (aim_panel_x, aim_panel_y),
+                         (aim_panel_x + aim_panel_w, aim_panel_y + 120),
+                         (0, 255, 255), 4)
+
+            aim_text = "VISEE EN COURS"
+            cv2.putText(frame, aim_text, (aim_panel_x + 80, aim_panel_y + 35),
+                       cv2.FONT_HERSHEY_DUPLEX, 0.9, (0, 255, 255), 2)
+
+            # Temps restant
+            time_remaining = max(0, aim_duration - aim_progress)
+            time_text = f"{time_remaining:.1f}s"
+            cv2.putText(frame, time_text, (aim_panel_x + 160, aim_panel_y + 75),
+                       cv2.FONT_HERSHEY_DUPLEX, 1.2, (255, 255, 0), 3)
+
+            # Barre de progression de visée
+            prog_bar_x = aim_panel_x + 20
+            prog_bar_y = aim_panel_y + 90
+            prog_bar_w = 360
+            cv2.rectangle(frame, (prog_bar_x, prog_bar_y),
+                         (prog_bar_x + prog_bar_w, prog_bar_y + 20),
+                         (50, 50, 50), -1)
+            progress_width = int(aim_percent * prog_bar_w)
+            if progress_width > 0:
+                # Couleur change selon progression
+                if aim_percent < 0.5:
+                    color = (0, 150, 255)  # Orange
+                elif aim_percent < 0.9:
+                    color = (0, 200, 255)  # Jaune-orange
+                else:
+                    color = (0, 255, 0)  # Vert (prêt à tirer)
+                cv2.rectangle(frame, (prog_bar_x, prog_bar_y),
+                             (prog_bar_x + progress_width, prog_bar_y + 20),
+                             color, -1)
+            cv2.rectangle(frame, (prog_bar_x, prog_bar_y),
+                         (prog_bar_x + prog_bar_w, prog_bar_y + 20),
+                         (100, 100, 100), 2)
+
         # Indicateur de rechargement centré
         if is_reloading:
             reload_progress = (current_time - reload_start_time) / reload_duration
@@ -564,7 +646,7 @@ def main():
 
         # Avertissement munitions vides
         if ammo == 0 and not is_reloading:
-            warning = "RECHARGEZ! (Levez le pouce)"
+            warning = "RECHARGEZ! (Fermez le poing)"
             warn_size = cv2.getTextSize(warning, cv2.FONT_HERSHEY_DUPLEX, 0.9, 2)[0]
             warn_x = (frame_width - warn_size[0]) // 2
             # Effet clignotant
@@ -578,10 +660,16 @@ def main():
         gesture_x, gesture_y = 15, frame_height - 105
         cv2.putText(frame, "COMMANDES:", (gesture_x, gesture_y),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (150, 200, 255), 2)
-        cv2.putText(frame, "Index pointe = Tirer", (gesture_x, gesture_y + 25),
+        cv2.putText(frame, "2 doigts (2s) = Tirer", (gesture_x, gesture_y + 25),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
-        cv2.putText(frame, "Pouce leve = Recharger", (gesture_x, gesture_y + 48),
+        cv2.putText(frame, "Poing ferme = Recharger", (gesture_x, gesture_y + 48),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
+
+        # Indicateur du nombre de doigts détectés (pour debug/aide)
+        if hand_detected:
+            finger_indicator = f"Doigts: {fingers_count}"
+            cv2.putText(frame, finger_indicator, (gesture_x, gesture_y + 73),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (100, 255, 255), 1)
 
         # Bouton quitter (bas droit)
         cv2.putText(frame, "Q = QUITTER", (frame_width - 160, frame_height - 15),
